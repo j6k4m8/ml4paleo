@@ -80,7 +80,7 @@
 	import ClassRow from "./ClassRow.svelte";
 	import { ClassDisplay } from "./class-display.svelte";
 	import { classOpacity, displayedValues, type ClassStyles } from "./class-display";
-	import { absolute, loadLevels } from "./image";
+	import { absolute, additionalLevels, loadLevels, needsPyramid } from "./image";
 	import { type Action, actionFor, forFocused, KEYMAP, MOUSE } from "./keymap";
 	import { type LabelClass, LabelLayer, strictOn } from "./labels";
 	import { imageLoader, labelLoader, WorkerPool } from "./loader";
@@ -91,7 +91,7 @@
 	import { reviewSlice } from "./live-copy";
 	import { intersection, liveKeys, type ModelPlugin } from "./live";
 	import { LAYOUTS, type Stroke, ViewerState } from "./state.svelte";
-	import { aspectOf, type Level, type Plane, PLANES, type Vec3 } from "./tiles";
+	import { aspectOf, type Level, minimumImageZoom, type Plane, PLANES, type Vec3 } from "./tiles";
 
 	let {
 		image,
@@ -114,6 +114,8 @@
 	viewer.position = [nz / 2, ny / 2, nx / 2];
 
 	let levels: Level[] = $state([]);
+	let pyramidStatus = $state("");
+	let pyramidError = $state("");
 	let images: ChunkStore | null = $state(null);
 	let labels: LabelLayer | null = $state(null);
 	let prediction: Prediction | null = $state.raw(null);
@@ -190,6 +192,41 @@
 	const voxelSize = manifest.voxel_size_zyx;
 	const unit = manifest.unit ?? "";
 
+	// The worker continues after the page closes. Only the follow-up reads
+	// belong to this visit, and none of them delay opening or editing the scan.
+	async function completePyramid() {
+		const signal = controller.signal;
+		pyramidError = "";
+		pyramidStatus = "Checking overview…";
+		try {
+			const result = await api<{ pipeline_id: string | null; zarr_url: string; scale: Vec3 } | null>(
+				`/api/projects/${project}/image/pyramid`,
+				{ body: { image_artifact_id: imageId, levels: levels.length }, signal },
+			);
+			if (!result) return;
+			if (result.pipeline_id) {
+				pyramidStatus = "Overview queued";
+				const final = await finished(result.pipeline_id, signal, (update) => {
+					if (update.status === "running") pyramidStatus = `Building overview ${Math.round(100 * update.progress)}%`;
+				});
+				if (final.status !== "succeeded") throw new Error(final.error ?? "Overview stopped.");
+			}
+			const extra = await loadLevels(result.zarr_url, signal);
+			if (signal.aborted) return;
+			// The image loader retains this array. Existing chunk ids stay valid.
+			const added = additionalLevels(levels, extra, result.zarr_url, result.scale);
+			// Preserve the current magnification when the zoom-out limit lifts.
+			const zoom = viewer.zoom;
+			levels.push(...added);
+			viewer.zoom = zoom;
+			labels?.refreshMissingLevels();
+		} catch (e) {
+			if (!signal.aborted) pyramidError = message(e);
+		} finally {
+			pyramidStatus = "";
+		}
+	}
+
 	onMount(async () => {
 		try {
 			levels = await loadLevels(zarrUrl, controller.signal);
@@ -212,6 +249,7 @@
 				if (first && !controller.signal.aborted) void live?.select(first);
 			}, () => {});
 			images = new ChunkStore(imageLoader(pool, absolute(zarrUrl), levels), CACHE_BYTES);
+			if (needsPyramid(levels)) void completePyramid();
 			loadPrediction(controller.signal).catch((e: unknown) => {
 				if (!controller.signal.aborted) predictionError = message(e);
 			});
@@ -272,6 +310,7 @@
 	const stopReloading = whileVisible(() => {
 		void loadPrediction(controller.signal).catch(() => {});
 		void labels?.refreshClasses().catch(() => {});
+		labels?.refreshMissingLevels();
 	});
 
 	onDestroy(() => {
@@ -309,9 +348,20 @@
 		viewer.layout === "four" ? [PLANES.xy, PLANES.yz, PLANES.xz] : [PLANES[viewer.layout]],
 	);
 
+	// All planes share one zoom so the crosshair and editing coordinates agree.
+	$effect(() => {
+		const coarsest = levels.at(-1);
+		if (!coarsest) return;
+		viewer.minimumZoom = Math.max(...shown.map((plane) => {
+			const size = sizes.get(plane.name);
+			return size ? minimumImageZoom(coarsest, plane, viewer.aspect, ...size) : 0;
+		}));
+	});
+
 	$effect(() => {
 		if (!live) return;
 		live.paused = !viewer.showPrediction;
+		if (!live.enabled || !viewer.showPrediction) return;
 		const views = shown.flatMap((plane) => {
 			const size = sizes.get(plane.name);
 			const full = levels[0];
@@ -2057,6 +2107,11 @@
 	<!-- Status bar -->
 	<footer class="flex min-h-6 shrink-0 flex-wrap items-center gap-x-4 border-t border-edge bg-chrome px-3 py-1 font-mono text-2xs text-ink-dim" aria-label="Image status">
 		<span title="Zoom">{zoomPercent}%</span>
+		{#if pyramidStatus}
+			<span>{pyramidStatus}</span>
+		{:else if pyramidError}
+			<button type="button" class="text-warn underline" title={pyramidError} onclick={completePyramid}>Retry overview</button>
+		{/if}
 		<span class="whitespace-nowrap">
 			<span class="text-axis-x">x</span>{Math.floor(viewer.position[2])}
 			<span class="text-axis-y">y</span>{Math.floor(viewer.position[1])}

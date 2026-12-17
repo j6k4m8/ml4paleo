@@ -254,8 +254,9 @@ def levels_of(manifest: Mapping) -> list[LevelSpec]:
     record them, but a pyramid follows from the shape and voxel size, so
     this plans it as ingest did, for the 64-cubed chunks every image has (an
     image made with others would need its levels recorded in its manifest). If
-    the image has a different number of levels than that plan, it was made
-    some other way, and only level 0 is offered.
+    a scan stops early, labels can still be reduced on demand all the way
+    from level 0, while the worker builds the remaining image levels. More
+    levels than planned indicates a different layout.
     """
     z, y, x = manifest["shape_czyx"][1:]
     try:
@@ -266,7 +267,7 @@ def levels_of(manifest: Mapping) -> list[LevelSpec]:
         _warn(f"An image's levels can't be planned: {exc}")
         return [LevelSpec("0", (z, y, x), (1, 1, 1))]
     declared = manifest.get("levels")
-    if isinstance(declared, int) and declared != len(levels):
+    if isinstance(declared, int) and not 1 <= declared <= len(levels):
         _warn(f"An image has {declared} levels, not the {len(levels)} planned")
         return levels[:1]
     return levels

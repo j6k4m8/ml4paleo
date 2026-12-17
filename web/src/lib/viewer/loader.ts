@@ -117,7 +117,7 @@ export function imageLoader(pool: WorkerPool, url: string, levels: Level[]): Loa
 		const found = levels[level];
 		if (!found) return Promise.reject(new Error(`No level ${level}`));
 		const region = chunkRegion([cz, cy, cx], found.shape);
-		return pool.load({ url, path: found.path, region, channel: 0 }, signal);
+		return pool.load({ url: found.url ?? url, path: found.path, region, channel: 0 }, signal);
 	};
 }
 

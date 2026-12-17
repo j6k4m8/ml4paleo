@@ -9,6 +9,7 @@
  */
 
 export const CHUNK = 64;
+export const MAX_IMAGE_TILES = 400;
 
 export type Axis = 0 | 1 | 2;
 export type Vec3 = [number, number, number];
@@ -29,6 +30,8 @@ export const PLANES: Record<Plane["name"], Plane> = {
 
 export interface Level {
 	index: number;
+	/** Separate immutable store for levels added by a background downsample. */
+	url?: string;
 	/** The level's array, within the image. */
 	path: string;
 	/** Shape of the level, (z, y, x). */
@@ -138,6 +141,26 @@ export function chooseLevel(levels: Level[], view: View, current?: number): Leve
  * near it doesn't flip levels.
  */
 export const TILE_HYSTERESIS = 1.25;
+
+/**
+ * A single-scale image or a short pyramid may still exceed the tile budget
+ * at its coarsest level. Limit zoom-out so every pan fits, allowing for a
+ * partial chunk on either edge. Complete pyramids need no limit.
+ */
+export function minimumImageZoom(coarsest: Level, plane: Plane, aspect: Vec3, width: number, height: number): number {
+	const { u, v } = plane;
+	const across = Math.ceil(coarsest.shape[u] / CHUNK);
+	const down = Math.ceil(coarsest.shape[v] / CHUNK);
+	if (across * down <= MAX_IMAGE_TILES) return 0;
+	const side = Math.floor(Math.sqrt(MAX_IMAGE_TILES));
+	// A narrow volume can spend the remaining budget along its long axis.
+	const bound = (axis: Axis, pixels: number, count: number, other: number) => {
+		const limit = Math.floor(MAX_IMAGE_TILES / Math.min(side, other));
+		if (count <= limit) return 0;
+		return pixels / ((limit - 1) * CHUNK * coarsest.scale[axis] * aspect[axis]);
+	};
+	return Math.max(bound(u, width, across, down), bound(v, height, down, across));
+}
 
 /**
  * The level a view shows: the one `chooseLevel` picks, or a coarser one if
@@ -258,6 +281,26 @@ export function tilesToLoad(levels: Level[], level: Level, view: View, padding =
 	for (let i = levels.length - 1; i > level.index; i--) tiles.push(...visibleTiles(levels[i]!, view, 0));
 	const shown = tiles.length + countTiles(level, view);
 	tiles.push(...visibleTiles(level, view, padding));
+	return { tiles, shown };
+}
+
+/** Near a slice boundary, spend part of the pan margin on the center of
+ * the next slab. These are decoded chunks only, never textures for this slice. */
+export function imageTilesToLoad(levels: Level[], level: Level, view: View) {
+	const { tiles, shown } = tilesToLoad(levels, level, view);
+	const slice = sliceIndex(level, view);
+	const local = slice % CHUNK;
+	const direction = local < 4 ? -1 : local >= CHUNK - 4 ? 1 : 0;
+	const axis = view.plane.normal;
+	const next = Math.floor(slice / CHUNK) + direction;
+	if (direction && next >= 0 && next * CHUNK < level.shape[axis]) {
+		const field = (["cz", "cy", "cx"] as const)[axis];
+		const count = Math.min(8, tiles.length - shown);
+		const ahead = tiles.slice(0, shown).filter((key) => key.level === level.index)
+			.slice(0, count).map((key) => ({ ...key, [field]: next }));
+		tiles.length -= ahead.length;
+		tiles.splice(shown, 0, ...ahead);
+	}
 	return { tiles, shown };
 }
 

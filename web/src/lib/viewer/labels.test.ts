@@ -1308,6 +1308,18 @@ describe("label levels", () => {
 		}
 	});
 
+	it("recovers an unavailable overview without losing full-resolution edits", async () => {
+		const { layer } = await started(new Error("offline"));
+		const heard = vi.fn();
+		layer.onLevels(heard);
+		const full = await layer.store.request("0/0/0");
+		vi.mocked(api).mockResolvedValueOnce(group(pyramid));
+		await layer.refreshLevels();
+		expect(heard).toHaveBeenCalledOnce();
+		expect(layer.levels).toHaveLength(3);
+		expect(layer.store.peek("0/0/0")).toBe(full);
+	});
+
 	it("load a coarser level's chunks from its array, as made ones, and a full resolution chunk from the class array", async () => {
 		const { layer, asked } = await started(group(pyramid), levelPool(new Map([["1/0/1/0", { value: 4, pyramid: 9 }]])));
 		layer.store.want("view", ["1/0/1/0", "0/0/1/0"]);

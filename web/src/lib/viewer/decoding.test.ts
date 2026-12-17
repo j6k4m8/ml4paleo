@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { chunkUrl, createDecoder, type DecodeRequest, type DecodeResponse } from "./decoding";
+import { chunkRegion } from "./loader";
+import { minimapIds } from "./minimap";
+import type { Level, Vec3 } from "./tiles";
 
 const BASE = "http://test/labels/";
 
@@ -23,14 +26,14 @@ type Answer = { status?: number; headers?: Record<string, string>; value?: numbe
  * A server of the arrays `class_1` and `class_2` (64 × 64 × 128 voxels, so two chunks each) that answers
  * for each chunk URL with the latest `answers` says, a chunk of `value`s by default, and counts its requests.
  */
-function serving(answers: Record<string, Answer> = {}) {
+function serving(answers: Record<string, Answer> = {}, shape = [64, 64, 128]) {
 	const asked: string[] = [];
 	const fetcher = vi.fn(async (request: Request) => {
 		asked.push(request.url);
 		if (request.url.endsWith("/zarr.json")) {
 			const fail = answers[request.url];
 			if (fail?.status) return new Response("no", { status: fail.status });
-			return new Response(JSON.stringify(metadata([64, 64, 128])));
+			return new Response(JSON.stringify(metadata(shape)));
 		}
 		const { status = 200, headers = {}, value = 7 } = answers[request.url] ?? {};
 		return new Response(status === 200 ? new Uint8Array(64 * 64 * 64).fill(value) : "busy", { status, headers });
@@ -66,6 +69,21 @@ describe("chunkUrl", () => {
 });
 
 describe("a decoder", () => {
+	it("reads only nearby chunks for a 1 TiB label array without a pyramid", async () => {
+		const level: Level = { index: 0, path: "class", shape: [1024, 32768, 32768], scale: [1, 1, 1] };
+		const { fetcher, asked } = serving({}, level.shape);
+		const decode = createDecoder(fetcher);
+		const ids = minimapIds(level, [1023, 32767, 32767]);
+		expect(ids).toHaveLength(16);
+		for (const id of ids) {
+			const region = chunkRegion(id.split("/").map(Number) as Vec3, level.shape);
+			const { reply } = await decode(read(level.path, { region }), never);
+			expect(valuesOf(reply)).toHaveLength(64 ** 3);
+		}
+		expect(asked).toEqual([`${BASE}class/zarr.json`, ...ids.map((id) => `${BASE}class/c/${id}`)]);
+		expect(asked[1]).toBe(`${BASE}class/c/15/511/511`);
+	});
+
 	it("reads a region and says the version the server sent the chunk at, for an edit's base", async () => {
 		const { fetcher } = serving({ [chunk("class_1")]: { headers: { "x-chunk-version": "5" }, value: 3 } });
 		const { reply, transfer } = await createDecoder(fetcher)(read("class_1"), never);

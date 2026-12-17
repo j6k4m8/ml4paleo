@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from ml4paleo.blocks import block_count, iter_blocks
 from ml4paleo.ingest import (
     IngestError,
     SliceLimits,
@@ -23,7 +24,13 @@ from ml4paleo.ingest import (
     slab_provider,
 )
 from ml4paleo.ingest import probe as probe_archive
-from ml4paleo.ome import OmeImage, downsample_level, write_from_provider
+from ml4paleo.ome import (
+    OmeImage,
+    downsample_blocks,
+    downsample_level,
+    plan_levels,
+    write_from_provider,
+)
 from ml4paleo.storage import (
     delete_object,
     get_bytes,
@@ -117,6 +124,59 @@ def pyramid(ctx: JobContext) -> dict[str, Any]:
     level = int(ctx.payload["level"])
     downsample_level(OmeImage.open(ctx.grants[0]), level - 1, method="mean")
     return {"level": level}
+
+
+def overview(ctx: JobContext) -> dict[str, Any]:
+    """Finish a short pyramid in a separate artifact, reading the scan only."""
+    source, output = ctx.grants
+    image = OmeImage.open(source)
+    start = image.num_levels
+    plan = plan_levels(image.shape_czyx[1:], image.scale_zyx())
+    if start != ctx.payload["levels"] or start >= len(plan):
+        raise PermanentError("The scan's pyramid differs from its manifest.")
+    previous = image.array(start - 1)
+    if previous.shape[1:] != plan[start - 1].shape_zyx:
+        raise PermanentError("The scan's last level has an unexpected shape.")
+    base = image.scale_zyx()
+    if any(
+        not np.isclose(size / unit, factor)
+        for size, unit, factor in zip(
+            image.scale_zyx(start - 1), base, plan[start - 1].factor_zyx, strict=True
+        )
+    ):
+        raise PermanentError("The scan's last level has an unexpected scale.")
+    missing = plan[start:]
+    first = missing[0]
+    # Smaller shards than ingest keep peak memory and cancellation latency low.
+    shards = (128, 128, 128)
+    ctx.check()
+    result = OmeImage.create(
+        output,
+        shape_czyx=(previous.shape[0], *first.shape_zyx),
+        dtype=previous.dtype,
+        voxel_size_zyx=[b * f for b, f in zip(base, first.factor_zyx, strict=True)],
+        unit=image.unit,
+        shard_zyx=shards,
+        overwrite=True,
+    )
+    total = sum(block_count(spec.shape_zyx, shards) for spec in missing)
+    done = 0
+    for index, spec in enumerate(missing):
+        target = result.array(index)
+        step = tuple(
+            a // b
+            for a, b in zip(
+                spec.factor_zyx, plan[start + index - 1].factor_zyx, strict=True
+            )
+        )
+        for block in iter_blocks(spec.shape_zyx, shards):
+            downsample_blocks(previous, target, step, [block], check=ctx.check)
+            done += 1
+            ctx.progress(done / total)
+        previous = target
+    ctx.check()
+    write_manifest(output, {"kind": "image-pyramid", **ctx.payload})
+    return {"levels": len(missing)}
 
 
 def finalize(ctx: JobContext) -> dict[str, Any]:

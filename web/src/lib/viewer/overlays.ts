@@ -96,9 +96,12 @@ export function labelsView(
 		tiles.forEach((key, place) => want(key, place < count));
 		// What the view has of the levels finer than this one, which it shows until this one's arrive.
 		const finer = new Map<number, TileKey[]>();
-		for (const id of cached) {
+		for (const id of level.index === 0 ? [] : cached) {
 			const key = labelKey(id);
-			if (key.level < level.index && levels[key.level]) finer.set(key.level, [...(finer.get(key.level) ?? []), key]);
+			if (key.level >= level.index || !levels[key.level]) continue;
+			const keys = finer.get(key.level);
+			if (keys) keys.push(key);
+			else finer.set(key.level, [key]);
 		}
 		for (const [index, keys] of finer) {
 			for (const key of tilesShown(keys, levels[index]!, view)) drawn.set(labelId(key), key);

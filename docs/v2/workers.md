@@ -27,6 +27,24 @@ no Live lease remains, the slot takes ordinary jobs again. One-slot workers
 continue taking all jobs without reservations. Set `M4P_CPU_LIVE_SLOTS=0`
 (or the worker's `--live-slots 0`) to disable the reservation.
 
+## Background image pyramids
+
+When the annotator opens a scan whose coarsest level still spans multiple
+64³ chunks, it asks the API to complete the pyramid. The API shares one
+`pyramid.overview` job across viewers of that image. Deploy the updated
+worker with the API and web app. The job runs at background priority on
+available capacity and continues if the viewer closes.
+
+The worker reads the last existing level and writes the missing levels to
+a separate OME-Zarr artifact. The source scan and its ID stay unchanged.
+The new levels count toward the project owner's storage quota. They expire
+after 30 days without an overview request. Complete scans skip this job.
+
+While the job runs, the annotator limits zoom-out and the API computes
+coarse label chunks as views request them. The status bar shows progress
+and offers a retry if the job fails. Open views gain the new zoom levels
+when the worker finishes.
+
 ## Stored image features
 
 Classical models record a versioned feature recipe in their model file and

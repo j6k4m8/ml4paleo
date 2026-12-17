@@ -10,11 +10,14 @@ import json
 import threading
 import time
 import urllib.request
+import uuid
 import zipfile
 
 import numpy as np
 import pytest
-from helpers import SECRET_KEY, add_worker, signup
+from helpers import SECRET_KEY, add_worker, run_db, signup
+from ml4paleo_server import artifacts
+from ml4paleo_server.db import Job
 from ml4paleo_server.settings import Settings
 from ml4paleo_server.storage import project_storage
 from ml4paleo_worker.client import ServerClient
@@ -22,8 +25,9 @@ from ml4paleo_worker.handlers import HANDLERS
 from ml4paleo_worker.main import Worker
 from PIL import Image
 
-from ml4paleo.ome import OmeImage
-from ml4paleo.protocol import WorkerCaps
+from ml4paleo.ome import OmeImage, build_pyramid
+from ml4paleo.protocol import Tier, WorkerCaps
+from ml4paleo.storage import StorageGrant
 
 CAPS = WorkerCaps(version="test", kinds=sorted(HANDLERS))
 
@@ -109,6 +113,97 @@ def events(browser, project, pipeline_id) -> list[dict]:
     return statuses
 
 
+@pytest.mark.parametrize("existing", [1, 2])
+def test_missing_image_levels_are_built_once_in_the_background(
+    new_browser, settings, migrated_database_url, live_server, tmp_path, existing
+):
+    browser = new_browser()
+    signup(browser)
+    project = browser.post("/api/projects", json={"name": "Scan"}).json()["id"]
+    base = f"/api/projects/{project}"
+    shape = (1, 11, 131, 271)
+    spacing = [4, 1, 1]
+    reference = OmeImage.create(
+        StorageGrant(url=(tmp_path / "reference").as_uri(), access="rw"),
+        shape_czyx=shape,
+        dtype=np.uint16,
+        voxel_size_zyx=spacing,
+    )
+    reference.array(0)[:] = np.random.default_rng(7).integers(
+        0, 65536, shape, dtype=np.uint16
+    )
+    build_pyramid(reference)
+
+    async def short_scan(db):
+        scan = await artifacts.create_staging(
+            db, project_id=uuid.UUID(project), kind="image", head_slot="image"
+        )
+        image = OmeImage.create(
+            project_storage(settings).child(artifacts.artifact_path(scan)),
+            shape_czyx=shape,
+            dtype=np.uint16,
+            voxel_size_zyx=spacing,
+        )
+        for i in range(existing):
+            image.array(i)[:] = reference.array(i)[:]
+        ome = image.group.attrs["ome"]
+        del ome["multiscales"][0]["datasets"][existing:]
+        image.group.attrs["ome"] = ome
+        scan.state = "committed"
+        scan.manifest = {
+            "shape_czyx": list(shape),
+            "levels": existing,
+            "voxel_size_zyx": spacing,
+        }
+        await artifacts.set_head(db, scan)
+        return str(scan.id)
+
+    image_id = run_db(migrated_database_url, short_scan)
+    body = {"image_artifact_id": image_id, "levels": existing}
+    url = f"{base}/image/pyramid"
+    assert (
+        browser.post(
+            url, json={**body, "image_artifact_id": str(uuid.uuid4())}
+        ).status_code
+        == 409
+    )
+    started = browser.post(url, json=body)
+    assert started.status_code == 202, started.text
+    info = started.json()
+    assert browser.post(url, json=body).json() == info
+    assert browser.get(info["zarr_url"] + "zarr.json").status_code == 404
+    # Labels can already be downsampled while the image job is waiting.
+    group = browser.get(f"{base}/labels/zarr/zarr.json").json()
+    assert len(group["attributes"]["ml4paleo"]["label_levels"]) == reference.num_levels
+
+    async def check_job(db):
+        job = await db.get(Job, uuid.UUID(info["pipeline_id"]))
+        assert job.tier == Tier.BACKGROUND and not job.scale_trigger
+        assert [g["access"] for g in job.grants] == ["r", "rw"]
+
+    run_db(migrated_database_url, check_job)
+    token = add_worker(migrated_database_url)
+    done = run_until_finished(browser, project, info["pipeline_id"], token, live_server)
+    assert done["status"] == "succeeded", done
+    ready = browser.post(url, json=body)
+    assert ready.status_code == 200
+    assert ready.json() == {**info, "pipeline_id": None}
+    assert browser.get(info["zarr_url"] + "zarr.json").status_code == 200
+    assert browser.get(base + "/image").json()["artifact_id"] == image_id
+    result_id = info["zarr_url"].split("/")[-3]
+    result = OmeImage.open(
+        project_storage(settings).child(f"projects/{project}/artifacts/{result_id}")
+    )
+    assert result.num_levels == reference.num_levels - existing
+    assert list(result.scale_zyx()) == [
+        v * f for v, f in zip(spacing, info["scale"], strict=True)
+    ]
+    for i in range(result.num_levels):
+        np.testing.assert_array_equal(
+            result.array(i)[:], reference.array(existing + i)[:]
+        )
+
+
 def test_an_upload_becomes_the_projects_image(
     new_browser, settings, migrated_database_url, live_server
 ):
@@ -149,6 +244,11 @@ def test_an_upload_becomes_the_projects_image(
     assert manifest["shape_czyx"] == [1, 600, 5, 7]
     assert done["jobs"] == 1 + 2 + (manifest["levels"] - 1) + 1
     assert manifest["levels"] >= 2
+    complete = browser.post(
+        f"/api/projects/{project}/image/pyramid",
+        json={"image_artifact_id": image["artifact_id"], "levels": manifest["levels"]},
+    )
+    assert complete.status_code == 200 and complete.json() is None
     assert manifest["source"]["filename"] == "scan.zip"
     assert manifest["window"][0] < manifest["window"][1]
 

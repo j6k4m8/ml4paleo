@@ -4,7 +4,7 @@
  */
 
 import * as zarr from "zarrita";
-import type { Level } from "./tiles";
+import { CHUNK, type Level, type Vec3 } from "./tiles";
 import { timedFetch } from "./fetch";
 import { LoadError } from "./load-errors";
 
@@ -15,6 +15,27 @@ interface Multiscales {
 /** An absolute URL for a gateway path, as zarrita's FetchStore needs. */
 export function absolute(url: string): string {
 	return new URL(url, globalThis.location?.href ?? "http://localhost/").href;
+}
+
+/** Ingest normally shrinks the image until a single chunk covers it. */
+export function needsPyramid(levels: Level[]): boolean {
+	return levels.at(-1)?.shape.some((size) => size > CHUNK) ?? false;
+}
+
+/** Rebase the separate store's levels onto the original voxel coordinates. */
+export function additionalLevels(levels: Level[], extra: Level[], url: string, scale: Vec3): Level[] {
+	const full = levels[0]!;
+	let previous = levels.at(-1)!.scale;
+	return extra.map((level, i) => {
+		const factor = level.scale.map((n, axis) => n * scale[axis]!) as Vec3;
+		if (factor.some((n, axis) => !Number.isSafeInteger(n) || n < previous[axis]!
+			|| Math.ceil(full.shape[axis]! / n) !== level.shape[axis])
+			|| !factor.some((n, axis) => n > previous[axis]!)) {
+			throw new Error("The downsampled levels don't match this image.");
+		}
+		previous = factor;
+		return { ...level, index: levels.length + i, scale: factor, url: absolute(url) };
+	});
 }
 
 /**

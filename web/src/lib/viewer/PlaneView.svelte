@@ -14,7 +14,9 @@
 	import type { ViewerState } from "./state.svelte";
 	import {
 		boxOnPlane,
+		imageTilesToLoad,
 		type Level,
+		MAX_IMAGE_TILES,
 		type Plane,
 		pixelsPerVoxel,
 		type Rect,
@@ -22,7 +24,6 @@
 		type TileKey,
 		tileCrosses,
 		tileId,
-		tilesToLoad,
 		tilesUnder,
 		type Vec3,
 		type View,
@@ -88,10 +89,6 @@
 		onroi: (plane: Plane, slice: number, corners: [[number, number], [number, number]]) => void;
 	} = $props();
 
-	// More image chunks than this drawn (the level's and the coarser ones
-	// under it), and the view uses a coarser level (each chunk is 64³ voxels,
-	// so this bounds the memory a view keeps on big screens).
-	const MAX_IMAGE_TILES = 400;
 	// How long after the store gave up waiting for a label chunk the server is
 	// still making the view asks for it again.
 	const UNFINISHED_RETRY_MS = 5000;
@@ -135,6 +132,7 @@
 
 	// Loads this view is waiting for, so each gets one handler.
 	const waiting = new Set<string>();
+	let prefetched = new Set<string>();
 
 	function view(): View {
 		return {
@@ -265,6 +263,7 @@
 	$effect(() => {
 		// Redraw whenever anything the view shows changes.
 		void [
+			levels.length,
 			viewer.position,
 			viewer.zoom,
 			viewer.window[0],
@@ -324,13 +323,14 @@
 		const chosen = viewLevel(levels, current, shownLevel, MAX_IMAGE_TILES);
 		shownLevel = chosen.index;
 		const slices = levels.map((level) => sliceIndex(level, current));
-		// Every coarser level loads first, where the view shows it, and stays
-		// drawn under the finer ones: whatever moves (zoom, pan, slice), the
-		// view shows the best it has while the rest arrives, never a gap.
-		// What it draws stays cached; the margin loads ahead but may go.
-		const { tiles: wanted, shown } = tilesToLoad(levels, chosen, current);
-		images.want(plane.name, wanted.map(tileId), wanted.slice(0, shown).map(tileId));
-		const top = { level: chosen, slice: slices[chosen.index]!, tiles: visibleTiles(chosen, current, 0) };
+		const { tiles: wanted, shown } = imageTilesToLoad(levels, chosen, current);
+		const ids = wanted.map(tileId);
+		images.want(plane.name, ids, ids.slice(0, shown));
+		// Reuse the sorted visible tiles for drawing. Only upload a prefetched
+		// chunk when it enters the view, at the slice then being shown.
+		const byLevel = levels.map((): TileKey[] => []);
+		for (let i = 0; i < shown; i++) byLevel[wanted[i]!.level]!.push(wanted[i]!);
+		const top = { level: chosen, slice: slices[chosen.index]!, tiles: byLevel[chosen.index]! };
 		const finer = levels[chosen.index - 1];
 		// Room on the GPU for every texture this frame may upload, made before
 		// any upload, so none pushes out another the frame draws: the chunks
@@ -339,15 +339,26 @@
 		const fine = finer ? sliceIndex(finer, current) : 0;
 		const fillers = finer ? underMissing(finer, top, current).filter((key) => images.peek(tileId(key)) && !renderer!.hasImage(key, fine)) : [];
 		renderer.reserve(wanted.length + fillers.length, 4 * MAX_LABEL_TILES);
-		for (const key of wanted) loadImage(key, slices[key.level]!);
-		const layers: { level: Level; slice: number; tiles: TileKey[] }[] = [];
-		for (let i = levels.length - 1; i > chosen.index; i--) {
-			layers.push({ level: levels[i]!, slice: slices[i]!, tiles: visibleTiles(levels[i]!, current, 0) });
+		for (let i = 0; i < shown; i++) {
+			const key = wanted[i]!;
+			loadImage(key, slices[key.level]!);
 		}
-		// Zooming out, what the finer level already has fills in until the
-		// chosen level's chunks arrive.
-		const filling = finer ? { level: finer, slice: slices[finer.index]!, tiles: stopgaps(finer, top, current) } : null;
-		if (filling && filling.tiles.length > 0) layers.push(filling);
+		const margin = new Set(ids.slice(shown));
+		for (const id of margin) {
+			// Don't fetch an evicted margin chunk on every redraw. If it becomes
+			// visible, loadImage will pick up a pending read or report a failure.
+			if (!prefetched.has(id) && !images.peek(id) && !images.isLoading(id)) void images.request(id).catch(() => {});
+		}
+		prefetched = margin;
+		const layers: { level: Level; slice: number; tiles: TileKey[] }[] = [];
+		// An opaque, fully loaded image covers all its lower-resolution backdrops.
+		if (top.tiles.some((key) => !renderer!.hasImage(key, top.slice))) {
+			for (let i = levels.length - 1; i > chosen.index; i--) {
+				layers.push({ level: levels[i]!, slice: slices[i]!, tiles: byLevel[i]! });
+			}
+			const filling = finer ? { level: finer, slice: slices[finer.index]!, tiles: stopgaps(finer, top, current) } : null;
+			if (filling && filling.tiles.length > 0) layers.push(filling);
+		}
 		layers.push(top);
 
 		const full = levels[0]!;
@@ -357,7 +368,7 @@
 		const predicted = viewer.showPrediction && !!(prediction || proposal);
 		const segmented = viewer.showSegmentation && !!segmentation;
 		overlaysHidden = (predicted || segmented) && overlayHidden(full, current, overlaysHidden);
-		const fullTiles = overlaysHidden ? [] : visibleTiles(full, current, 0);
+		const fullTiles = (predicted || segmented) && !overlaysHidden ? visibleTiles(full, current, 0) : [];
 		const overlays: Overlay[] = [];
 		// Model-derived layers must wait for and sample the full-resolution
 		// labels so a 255 decline tombstone never flashes through as paint.

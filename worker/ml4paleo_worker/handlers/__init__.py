@@ -29,6 +29,7 @@ HANDLERS: dict[str, Handler] = {
     "ingest.probe": ingest.probe,
     "ingest.slab": ingest.slab,
     "pyramid.level": ingest.pyramid,
+    "pyramid.overview": ingest.overview,
     "artifact.finalize": ingest.finalize,
     "model.train": train.run,
     "predict.prepare": predict.prepare,

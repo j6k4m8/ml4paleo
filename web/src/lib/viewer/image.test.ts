@@ -1,6 +1,39 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as zarr from "zarrita";
-import { failure, httpStatus, shardedFetch } from "./image";
+import { additionalLevels, failure, httpStatus, needsPyramid, shardedFetch } from "./image";
+import { imageLoader, type WorkerPool } from "./loader";
+import type { Level } from "./tiles";
+
+describe("background image pyramid", () => {
+	const full: Level = { index: 0, path: "0", shape: [11, 131, 271], scale: [1, 1, 1] };
+	const original: Level[] = [full, { index: 1, path: "1", shape: [11, 66, 136], scale: [1, 2, 2] }];
+	const extra: Level[] = [
+		{ index: 0, path: "0", shape: [6, 33, 68], scale: [1, 1, 1] },
+		{ index: 1, path: "1", shape: [3, 17, 34], scale: [2, 2, 2] },
+	];
+
+	it("uses the new store for appended levels and keeps the original loader and coordinates", async () => {
+		const levels = [...original];
+		const load = vi.fn();
+		const reader = imageLoader({ load } as unknown as WorkerPool, "http://test/image/", levels);
+		expect(needsPyramid(levels)).toBe(true);
+		levels.push(...additionalLevels(levels, extra, "http://test/extra/", [2, 4, 4]));
+		expect(needsPyramid(levels)).toBe(false);
+		expect(levels[3]?.scale).toEqual([4, 8, 8]);
+		const signal = new AbortController().signal;
+		await reader("0/0/0/0", signal);
+		await reader("2/0/0/1", signal);
+		expect(load.mock.calls[0]![0]).toMatchObject({ url: "http://test/image/", path: "0" });
+		expect(load.mock.calls[1]![0]).toMatchObject({
+			url: "http://test/extra/", path: "0", region: [[0, 6], [0, 33], [64, 68]],
+		});
+	});
+
+	it("rejects misaligned levels before adding any", () => {
+		expect(() => additionalLevels(original, extra, "/extra/", [1, 4, 4])).toThrow(/match/);
+		expect(original).toHaveLength(2);
+	});
+});
 
 /**
  * A 4 × 4 uint8 array in one shard of four 2 × 2 chunks (chunk k holds the
