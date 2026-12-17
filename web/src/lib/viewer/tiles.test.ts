@@ -7,6 +7,7 @@ import {
 	countDrawn,
 	countTiles,
 	coveringTile,
+	imageTilesToLoad,
 	LEVEL_HYSTERESIS,
 	type Level,
 	MAX_IMAGE_TILES,
@@ -258,6 +259,32 @@ describe("countTiles", () => {
 			expect(countTiles(level, view(), padding)).toBe(visibleTiles(level, view(), padding).length);
 		}
 		expect(countTiles(level, view({ position: [-1, 500, 350] }))).toBe(0);
+	});
+});
+
+describe("slice navigation", () => {
+	it.each(Object.values(PLANES))("prefetches across the %s boundary without increasing the tile budget", (plane) => {
+		const full = levels[0]!;
+		const field = (["cz", "cy", "cx"] as const)[plane.normal];
+		for (const [slice, neighbor] of [[63, 1], [64, 0]] as const) {
+			const position: Vec3 = [130, 500, 350];
+			position[plane.normal] = slice + 0.5;
+			const current = view({ plane, position });
+			const usual = tilesToLoad(levels, full, current);
+			const { tiles, shown } = imageTilesToLoad(levels, full, current);
+			expect(tiles).toHaveLength(usual.tiles.length);
+			expect(shown).toBe(usual.shown);
+			expect(tiles.slice(0, shown)).toEqual(usual.tiles.slice(0, shown));
+			expect(tiles[shown]).toEqual({ ...visibleTiles(full, current, 0)[0], [field]: neighbor });
+			expect(new Set(tiles.map(tileId)).size).toBe(tiles.length);
+		}
+	});
+
+	it("keeps the normal pan margin away from boundaries and at the volume ends", () => {
+		for (const z of [0, 32, 255]) {
+			const current = view({ position: [z, 500, 350] });
+			expect(imageTilesToLoad(levels, levels[0]!, current)).toEqual(tilesToLoad(levels, levels[0]!, current));
+		}
 	});
 });
 

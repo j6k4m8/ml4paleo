@@ -284,6 +284,26 @@ export function tilesToLoad(levels: Level[], level: Level, view: View, padding =
 	return { tiles, shown };
 }
 
+/** Near a slice boundary, spend part of the pan margin on the center of
+ * the next slab. These are decoded chunks only, never textures for this slice. */
+export function imageTilesToLoad(levels: Level[], level: Level, view: View) {
+	const { tiles, shown } = tilesToLoad(levels, level, view);
+	const slice = sliceIndex(level, view);
+	const local = slice % CHUNK;
+	const direction = local < 4 ? -1 : local >= CHUNK - 4 ? 1 : 0;
+	const axis = view.plane.normal;
+	const next = Math.floor(slice / CHUNK) + direction;
+	if (direction && next >= 0 && next * CHUNK < level.shape[axis]) {
+		const field = (["cz", "cy", "cx"] as const)[axis];
+		const count = Math.min(8, tiles.length - shown);
+		const ahead = tiles.slice(0, shown).filter((key) => key.level === level.index)
+			.slice(0, count).map((key) => ({ ...key, [field]: next }));
+		tiles.length -= ahead.length;
+		tiles.splice(shown, 0, ...ahead);
+	}
+	return { tiles, shown };
+}
+
 /**
  * The chunks of the finer level `finer` the view shows under `missing`, ids
  * of chunks of the coarser `level` it shows, nearest the center first.

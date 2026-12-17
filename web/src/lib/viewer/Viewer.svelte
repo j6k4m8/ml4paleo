@@ -361,6 +361,7 @@
 	$effect(() => {
 		if (!live) return;
 		live.paused = !viewer.showPrediction;
+		if (!live.enabled || !viewer.showPrediction) return;
 		const views = shown.flatMap((plane) => {
 			const size = sizes.get(plane.name);
 			const full = levels[0];

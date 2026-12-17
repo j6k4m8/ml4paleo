@@ -100,6 +100,13 @@ export function planeSlice<T extends Float32Array | Uint8Array>(
 	const out = new make(width * height);
 	const source = chunk.data as unknown as ArrayLike<number | bigint>;
 	const base = local * (strides[plane.normal] ?? 0);
+	// XY planes are contiguous. Use the typed array conversion for common
+	// scan and label dtypes, leaving strided planes and BigInt to the loop.
+	const data = chunk.data;
+	if (plane.normal === 0 && (data instanceof Uint8Array || data instanceof Uint16Array || data instanceof Float32Array)) {
+		out.set(data.subarray(base, base + out.length));
+		return { data: out, width, height };
+	}
 	const su = strides[plane.u] ?? 0;
 	const sv = strides[plane.v] ?? 0;
 	for (let row = 0; row < height; row++) {
