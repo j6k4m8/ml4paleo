@@ -9,6 +9,8 @@ import {
 	coveringTile,
 	LEVEL_HYSTERESIS,
 	type Level,
+	MAX_IMAGE_TILES,
+	minimumImageZoom,
 	PLANES,
 	TILE_HYSTERESIS,
 	type TileKey,
@@ -95,6 +97,28 @@ describe("chooseLevel", () => {
 		// spans 2 pixels per voxel, but x needs level 1.
 		const thick = view({ plane: PLANES.xz, aspect: [4, 1, 1], zoom: 0.5 });
 		expect(chooseLevel(levels, thick).index).toBe(1);
+	});
+});
+
+describe("minimumImageZoom", () => {
+	it("leaves complete pyramids unrestricted", () => {
+		expect(minimumImageZoom(levels[2]!, PLANES.xy, [1, 1, 1], 4096, 4096)).toBe(0);
+	});
+
+	it.each(Object.values(PLANES))("bounds the coarsest slice on $name even after panning", (plane) => {
+		const aspect: Vec3 = [3, 1, 1];
+		const width = 1920, height = 1080;
+		const full: Level = { index: 0, path: "0", shape: [1024, 32768, 32768], scale: [1, 1, 1] };
+		const partial: Level = { index: 1, path: "1", shape: [1024, 16384, 16384], scale: [1, 2, 2] };
+		for (const pyramid of [[full], [full, partial]]) {
+			const zoom = minimumImageZoom(pyramid.at(-1)!, plane, aspect, width, height);
+			expect(zoom).toBeGreaterThan(0);
+			for (const offset of [0, 0.5, 63, 64, 127.5]) {
+				const at = view({ plane, zoom, aspect, width, height, position: [512 + offset, 16384 + offset, 16384 + offset] });
+				const level = viewLevel(pyramid, at, undefined, MAX_IMAGE_TILES);
+				expect(countDrawn(pyramid, level, at)).toBeLessThanOrEqual(MAX_IMAGE_TILES);
+			}
+		}
 	});
 });
 

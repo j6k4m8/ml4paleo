@@ -462,6 +462,17 @@ def test_levels_are_those_of_a_real_image(tmp_path):
             )
 
 
+def test_short_image_pyramid_can_downsample_nearby_labels(ada, migrated_database_url):
+    project = make_project(ada, migrated_database_url, levels=1)
+    paint(ada, project, np.full((1, 1, 1), 2, dtype=np.uint8), origin=(7, 9, 263))
+    nearby = chunk(ada, project, 1, (0, 0, 2))
+    assert nearby is not None and nearby[3, 4, 3] == 2
+    top = chunk(ada, project, 3, (0, 0, 0))
+    assert top is not None and top[0, 1, 32] == 2
+    erase(ada, project, (7, 9, 263, 8, 10, 264))
+    assert chunk(ada, project, 1, (0, 0, 2)) is None
+
+
 def test_an_image_made_some_other_way_has_level_zero_only(ada, migrated_database_url):
     project = make_project(ada, migrated_database_url, levels=9)
     group = ada.get(f"/api/projects/{project}/labels/zarr/zarr.json").json()

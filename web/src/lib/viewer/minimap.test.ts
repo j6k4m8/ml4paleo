@@ -7,6 +7,22 @@ import { ViewerState } from "./state.svelte";
 import type { Level, Vec3 } from "./tiles";
 
 describe("bounded minimap inputs", () => {
+	it("doesn't use an oversized label level for a whole-volume preview", () => {
+		const full: Level = { index: 0, path: "class", shape: [1024, 32768, 32768], scale: [1, 1, 1] };
+		const coarse: Level = { index: 1, path: "class_1", shape: [512, 16384, 16384], scale: [2, 2, 2] };
+		expect(minimapLevel([full])).toBeNull();
+		expect(minimapLevel([full, coarse])).toBeNull();
+		const position: Vec3 = [512, 16384, 16384];
+		const nearby = minimapIds(full, position);
+		expect(nearby).toHaveLength(16);
+		expect(nearby[0]).toBe("8/256/256");
+		const partial = minimapIds(coarse, position);
+		expect(partial).toHaveLength(16);
+		expect(partial[0]).toBe("1/4/128/128");
+		expect(minimapIds(coarse, [1023, 32767, 32767])[0]).toBe("1/7/255/255");
+		// Partial edge chunks count toward the mesh worker's 16-chunk limit.
+		expect(minimapLevel([{ ...full, shape: [129, 129, 65] }])).toBeNull();
+	});
 	it("chooses the finest bounded coarse level", () => {
 		const levels: Level[] = [
 			{ index: 0, path: "class", shape: [512, 512, 1024], scale: [1, 1, 1] },

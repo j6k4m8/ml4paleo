@@ -113,24 +113,33 @@
 		schedule();
 	});
 
+	// A missing overview level can leave only full-resolution labels. Keep
+	// nearby chunks in that case, updating only when the selection changes.
+	const preview = $derived.by(() => {
+		revision;
+		const levels = labels?.levels ?? [];
+		const overview = minimapLevel(levels);
+		return { level: overview ?? levels.at(-1), nearby: !overview };
+	});
+	const labelIds = $derived(preview.level ? minimapIds(preview.level, preview.nearby ? viewer.position : undefined).join("|") : "");
+
 	// Keep the selected coarse level resident. LabelLayer refreshes wanted
 	// coarse chunks after edits; rebuilding from its cache then makes the 3D
 	// view follow the pen after the server has updated the pyramid.
 	$effect(() => {
-		revision;
 		const styles = classStyles;
 		const layer = labels;
-		const level = minimapLevel(layer?.levels ?? []);
+		const { level, nearby } = preview;
 		meshErrors.labels = "";
 		schedule();
 		if (!layer || !level) { renderer?.setMesh("labels", new Float32Array()); return; }
 		let stopped = false;
 		let pending = 0;
-		const ids = minimapIds(level);
+		const ids = labelIds.split("|");
 		const wanted = new Set(ids);
 		total = ids.length;
 		loaded = 0;
-		levelName = level.index === 0 ? "full resolution" : `level ${level.index}`;
+		levelName = nearby ? "Nearby labels" : level.index === 0 ? "full resolution" : `level ${level.index}`;
 		layer.store.want(owner, ids);
 
 		const rebuild = () => {

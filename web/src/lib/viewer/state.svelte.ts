@@ -83,7 +83,14 @@ export class ViewerState {
 	/** The crosshair, in level-0 voxels (z, y, x); every view centers on it. */
 	position = $state<Vec3>([0, 0, 0]);
 	/** Screen pixels per level-0 voxel along the finest axis. */
-	zoom = $state(1);
+	minimumZoom = $state(0);
+	#requestedZoom = $state(1);
+	get zoom(): number {
+		return Math.max(this.minimumZoom, this.#requestedZoom);
+	}
+	set zoom(value: number) {
+		this.#requestedZoom = value;
+	}
 	window = $state<[number, number]>([0, 1]);
 	opacity = $state(LABEL_OPACITY);
 	/** Labels show on every visit, even if they were hidden on the last. */

@@ -19,6 +19,7 @@ from . import compose, export, ingest, labelimport, mesh, predict, train, v1impo
 # What people call a pipeline, by the kind of its first job.
 NAMES = {
     "ingest.probe": "ingest",
+    "pyramid.overview": "image pyramid",
     "model.train": "training",
     "predict.prepare": "prediction",
     "predict.region": "proposal",

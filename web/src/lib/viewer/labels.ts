@@ -7,7 +7,7 @@
 import { api } from "#lib/api.ts";
 import { applyLocally, type DeltaIn, decodeDelta } from "../labels/deltas";
 import { ChunkStore } from "./chunks";
-import { absolute } from "./image";
+import { absolute, needsPyramid } from "./image";
 import { LoadError, labelLevelLoader, type WorkerPool } from "./loader";
 import type { Level, TileKey, Vec3 } from "./tiles";
 
@@ -185,6 +185,8 @@ export class LabelLayer {
 	// change: the latest version each was done for.
 	#covered = new Map<string, number>();
 	#stopped = false;
+	#readingLevels = false;
+	#missingLevel = false;
 	/** Called if live updates stop for good (signed out, or removed from the project). */
 	onStopped: (() => void) | null = null;
 
@@ -297,7 +299,7 @@ export class LabelLayer {
 	async start(): Promise<void> {
 		const base = `/api/projects/${this.projectId}/labels`;
 		this.#setServerClasses(await api<LabelClass[]>(`${base}/classes`));
-		const [[latest]] = await Promise.all([api<{ seq: number }[]>(`${base}/ops?limit=1`), this.#readLevels()]);
+		const [[latest]] = await Promise.all([api<{ seq: number }[]>(`${base}/ops?limit=1`), this.refreshLevels()]);
 		this.onRevision?.(latest?.seq ?? 0);
 		this.#events = new EventSource(`${base}/events?after=${latest?.seq ?? 0}`);
 		this.#events.onerror = () => {
@@ -318,13 +320,27 @@ export class LabelLayer {
 	}
 
 	/** Read which coarser levels the server has. Without them (or if it can't say) the labels stay at full resolution. */
-	async #readLevels(): Promise<void> {
+	async refreshLevels(): Promise<void> {
+		if (this.#stopped || this.#readingLevels || this.#missingLevel) return;
+		this.#readingLevels = true;
 		try {
 			const group = await api<unknown>(`/api/projects/${this.projectId}/labels/zarr/zarr.json`);
-			this.levels = labelLevels(group, this.levels[0]!.shape);
+			const levels = labelLevels(group, this.levels[0]!.shape);
+			if (this.#stopped || this.#missingLevel || levels.length <= this.levels.length) return;
+			// Only append compatible levels. Existing chunks keep their coordinates.
+			if (this.levels.some((l, i) => l.scale.some((n, a) => n !== levels[i]!.scale[a]))) return;
+			this.levels = levels;
+			for (const listener of this.#levelListeners) listener();
 		} catch {
 			// The labels work without the coarser levels, just as they did before them.
+		} finally {
+			this.#readingLevels = false;
 		}
+	}
+
+	/** A transient metadata failure shouldn't leave a large scan at full resolution. */
+	refreshMissingLevels(): void {
+		if (needsPyramid(this.levels)) void this.refreshLevels();
 	}
 
 	/**
@@ -334,12 +350,13 @@ export class LabelLayer {
 	 */
 	#without(level: number): void {
 		if (level < 1 || level >= this.levels.length) return;
+		this.#missingLevel = true;
 		this.levels = this.levels.slice(0, level);
 		for (const id of [...this.store.ids()]) if (labelKey(id).level >= level) this.store.invalidate(id);
 		for (const listener of this.#levelListeners) listener();
 	}
 
-	/** Call `listener` when the levels the labels have are fewer than they were. */
+	/** Call `listener` when the available label levels change. */
 	onLevels(listener: () => void): () => void {
 		this.#levelListeners.add(listener);
 		return () => this.#levelListeners.delete(listener);

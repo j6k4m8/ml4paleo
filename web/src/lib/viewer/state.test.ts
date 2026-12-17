@@ -17,6 +17,17 @@ const viewerWith = (saved: Record<string, unknown>) => {
 };
 
 describe("ViewerState", () => {
+	it("limits fit and wheel zoom together while a large plane is visible", () => {
+		const viewer = viewerWith({});
+		viewer.zoom = 0.01;
+		viewer.minimumZoom = 0.5;
+		expect(viewer.zoom).toBe(0.5);
+		viewer.zoomBy(0.8);
+		expect(viewer.zoom).toBe(0.5);
+		viewer.zoomBy(2);
+		expect(viewer.zoom).toBe(1);
+	});
+
 	it("uses Accept's selected shape without needing an active paint class", () => {
 		const viewer = viewerWith({});
 		viewer.tool = "accept";

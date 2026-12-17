@@ -98,7 +98,10 @@ export function labelsView(
 		const finer = new Map<number, TileKey[]>();
 		for (const id of cached) {
 			const key = labelKey(id);
-			if (key.level < level.index && levels[key.level]) finer.set(key.level, [...(finer.get(key.level) ?? []), key]);
+			if (key.level >= level.index || !levels[key.level]) continue;
+			const keys = finer.get(key.level);
+			if (keys) keys.push(key);
+			else finer.set(key.level, [key]);
 		}
 		for (const [index, keys] of finer) {
 			for (const key of tilesShown(keys, levels[index]!, view)) drawn.set(labelId(key), key);

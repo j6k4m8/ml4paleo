@@ -18,12 +18,15 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 
-from .. import artifacts, audit, jobs, pipelines, streams
+from ml4paleo.ome import plan_levels
+from ml4paleo.protocol import Tier
+
+from .. import artifacts, audit, jobs, pipelines, quotas, streams
 from ..auth.deps import CurrentAuth, DbSession, SettingsDep
-from ..db import Job, Project, ProjectMember, Upload, UserSession
+from ..db import Artifact, Job, Project, ProjectMember, Upload, User, UserSession
 from ..jobs.queue import FINISHED
 from ..viewer import neuroglancer_link
 from .gateway import zarr_path
@@ -243,6 +246,115 @@ class ImageOut(BaseModel):
     zarr_url: str
     # The image in the bundled Neuroglancer.
     neuroglancer_url: str
+
+
+class PyramidIn(BaseModel):
+    image_artifact_id: uuid.UUID
+    levels: int = Field(ge=1, le=32)
+
+
+class PyramidOut(BaseModel):
+    # Only read the new store after this job succeeds. None means already ready.
+    pipeline_id: uuid.UUID | None
+    zarr_url: str
+    # Level-zero voxels per voxel of the first array in the new store.
+    scale: tuple[int, int, int]
+
+
+@router.post("/image/pyramid")
+async def ensure_pyramid(
+    body: PyramidIn,
+    project: MemberProject,
+    request: Request,
+    auth: CurrentAuth,
+    db: DbSession,
+    settings: SettingsDep,
+    response: Response,
+) -> PyramidOut | None:
+    """Share one background downsample across viewers of a short image pyramid."""
+    await db.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                func.hashtextextended(f"m4p_pyramid:{project.id}", 0)
+            )
+        )
+    )
+    image = await artifacts.head(db, project.id, "image")
+    if image is None or image.id != body.image_artifact_id or not image.manifest:
+        raise HTTPException(409, "The project image has changed.")
+    manifest = image.manifest
+    if manifest.get("levels", body.levels) != body.levels:
+        raise HTTPException(409, "The image level count differs from the manifest.")
+    try:
+        plan = plan_levels(manifest["shape_czyx"][1:], manifest.get("voxel_size_zyx"))
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(422, "Cannot plan this image pyramid.") from None
+    if body.levels >= len(plan):
+        return None
+    key = f"image-pyramid/{image.id}/{body.levels}/1"
+    keep_until = artifacts.now() + datetime.timedelta(days=30)
+    output = await db.scalar(
+        select(Artifact)
+        .where(
+            Artifact.project_id == project.id,
+            Artifact.cache_key == key,
+            Artifact.state.in_(("staging", "committed")),
+        )
+        .order_by(Artifact.created_at.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    if output is not None and output.state == "staging":
+        job = (
+            await db.get(Job, output.produced_by_job)
+            if output.produced_by_job
+            else None
+        )
+        if job is None or job.status in FINISHED:
+            output = None
+    if output is None:
+        owner = await db.get(User, project.owner_id)
+        assert owner is not None
+        await quotas.check_storage(db, settings, owner)
+        payload = {"image_artifact_id": str(image.id), "levels": body.levels}
+        output = await artifacts.create_staging(
+            db,
+            project_id=project.id,
+            kind="image-pyramid",
+            inputs=payload,
+            cache_key=key,
+            expires_at=keep_until,
+        )
+        job = await jobs.enqueue(
+            db,
+            "pyramid.overview",
+            payload,
+            project_id=project.id,
+            created_by=auth.user.id,
+            tier=Tier.BACKGROUND,
+            grants=[artifacts.grant_for(image, "r"), artifacts.grant_for(output)],
+        )
+        output.produced_by_job = job.id
+        audit.record(
+            db,
+            actor_id=auth.user.id,
+            action="pyramid.start",
+            target_type="project",
+            target_id=project.id,
+            request=request,
+            details={**payload, "pipeline_id": str(job.id)},
+        )
+    else:
+        output.expires_at = keep_until
+    ready = output.state == "committed"
+    result = PyramidOut(
+        pipeline_id=None if ready else output.produced_by_job,
+        zarr_url=zarr_path(project.id, output.id),
+        scale=plan[body.levels].factor_zyx,
+    )
+    response.status_code = 200 if ready else 202
+    await db.commit()
+    return result
 
 
 @router.get("/image")

@@ -17,7 +17,7 @@ some extra I/O for bounded memory.
 """
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -359,12 +359,33 @@ def downsample_level(
         round(c / f)
         for c, f in zip(image.scale_zyx(level + 1), image.scale_zyx(level), strict=True)
     )
+    downsample_blocks(
+        source,
+        target,
+        step,
+        blocks if blocks is not None else image.shard_blocks(level + 1),
+        method,
+    )
+
+
+def downsample_blocks(
+    source: zarr.Array,
+    target: zarr.Array,
+    step: Sequence[int],
+    blocks: Iterable[Block],
+    method: DownsampleMethod = "mean",
+    *,
+    check: Callable[[], None] | None = None,
+) -> None:
+    """Reduce whole output shards, including across two different stores."""
     num_channels = target.shape[0]
-    for block in blocks if blocks is not None else image.shard_blocks(level + 1):
+    for block in blocks:
         out = np.zeros((num_channels, *block.shape), dtype=target.dtype)
         voxels_per_plane = math.prod(step) * block.shape[1] * block.shape[2]
         planes = max(1, DOWNSAMPLE_READ_VOXELS // max(1, voxels_per_plane))
         for z in range(0, block.shape[0], planes):
+            if check is not None:
+                check()
             part = Block(
                 start=(block.start[0] + z, block.start[1], block.start[2]),
                 stop=(min(block.start[0] + z + planes, block.stop[0]), *block.stop[1:]),

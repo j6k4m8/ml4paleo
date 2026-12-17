@@ -15,6 +15,7 @@
 	import {
 		boxOnPlane,
 		type Level,
+		MAX_IMAGE_TILES,
 		type Plane,
 		pixelsPerVoxel,
 		type Rect,
@@ -88,10 +89,6 @@
 		onroi: (plane: Plane, slice: number, corners: [[number, number], [number, number]]) => void;
 	} = $props();
 
-	// More image chunks than this drawn (the level's and the coarser ones
-	// under it), and the view uses a coarser level (each chunk is 64³ voxels,
-	// so this bounds the memory a view keeps on big screens).
-	const MAX_IMAGE_TILES = 400;
 	// How long after the store gave up waiting for a label chunk the server is
 	// still making the view asks for it again.
 	const UNFINISHED_RETRY_MS = 5000;
@@ -265,6 +262,7 @@
 	$effect(() => {
 		// Redraw whenever anything the view shows changes.
 		void [
+			levels.length,
 			viewer.position,
 			viewer.zoom,
 			viewer.window[0],
@@ -357,7 +355,7 @@
 		const predicted = viewer.showPrediction && !!(prediction || proposal);
 		const segmented = viewer.showSegmentation && !!segmentation;
 		overlaysHidden = (predicted || segmented) && overlayHidden(full, current, overlaysHidden);
-		const fullTiles = overlaysHidden ? [] : visibleTiles(full, current, 0);
+		const fullTiles = (predicted || segmented) && !overlaysHidden ? visibleTiles(full, current, 0) : [];
 		const overlays: Overlay[] = [];
 		// Model-derived layers must wait for and sample the full-resolution
 		// labels so a 255 decline tombstone never flashes through as paint.

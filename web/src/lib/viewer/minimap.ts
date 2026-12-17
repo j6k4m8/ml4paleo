@@ -88,11 +88,17 @@ export function minimapLevel(levels: readonly Level[]): Level | null {
 		const chunks = level.shape.reduce((a, b) => a * Math.ceil(b / CHUNK), 1);
 		if (voxels <= MAX_MINIMAP_VOXELS && chunks <= MAX_MINIMAP_CHUNKS && Math.max(...level.shape) <= MAX_MINIMAP_SIDE) return level;
 	}
-	return levels.at(-1) ?? null;
+	return null;
 }
 
-/** Every chunk id of one label level, in storage order. */
-export function minimapIds(level: Level): string[] {
+/** Without a small enough pyramid level, mesh only the neighborhood of the crosshair. */
+export function minimapIds(level: Level, position?: Vec3): string[] {
+	if (!minimapLevel([level])) {
+		if (!position) return [];
+		const center = position.map((n, axis) => n / level.scale[axis]!) as Vec3;
+		const keys = liveKeys(level.shape, center, [], null, MAX_MINIMAP_CHUNKS);
+		return level.index === 0 ? keys : keys.map((id) => `${level.index}/${id}`);
+	}
 	const ids: string[] = [];
 	for (let z = 0; z < Math.ceil(level.shape[0] / CHUNK); z++) {
 		for (let y = 0; y < Math.ceil(level.shape[1] / CHUNK); y++) {
