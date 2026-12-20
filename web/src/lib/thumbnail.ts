@@ -64,7 +64,7 @@ async function readPlane(
 	bbox: Box,
 	plane: Plane,
 	signal?: AbortSignal,
-): Promise<{ data: ArrayLike<number>; width: number; height: number }> {
+): Promise<{ data: Float32Array; width: number; height: number }> {
 	const array = await openArray(url, path);
 	signal?.throwIfAborted();
 	const selection: (number | zarr.Slice)[] = [];
@@ -124,6 +124,25 @@ export async function drawThumbnail(
 	paint(canvas, image, options.window, labels, paletteBytes(options.colors), options.opacity);
 }
 
+/** Stretch a preview's finite pixels from the 1st to the 99th percentile. */
+export function sliceWindow(data: Float32Array, fallback: [number, number]): [number, number] {
+	// Sort a copy so the original pixels stay in image order.
+	const values = data.filter(Number.isFinite).sort();
+	if (!values.length) return fallback;
+	const last = values.length - 1;
+	function percentile(percent: number) {
+		const rank = (last * percent) / 100;
+		const i = Math.floor(rank);
+		const lower = values[i]!;
+		return lower + (values[Math.ceil(rank)]! - lower) * (rank - i);
+	}
+	const low = percentile(1);
+	const high = percentile(99);
+	if (low < high) return [low, high];
+	// A small specimen may occupy less than 1% of the slice.
+	return values[0]! < values[last]! ? [values[0]!, values[last]!] : fallback;
+}
+
 /** Draw a slice through the middle of the whole image into `canvas`, at a level near `target` pixels across. */
 export async function drawImageSlice(
 	canvas: HTMLCanvasElement,
@@ -132,6 +151,7 @@ export async function drawImageSlice(
 		levels: Level[];
 		plane: Plane;
 		window: [number, number];
+		autoContrast?: boolean;
 		target?: number;
 		signal?: AbortSignal;
 	},
@@ -142,7 +162,8 @@ export async function drawImageSlice(
 	const level = thumbnailLevel(levels, bbox, plane, options.target);
 	const image = await readPlane(options.imageUrl, level.path, true, level, bbox, plane, signal);
 	signal?.throwIfAborted();
-	paint(canvas, image, options.window, null, null, 0);
+	const window = options.autoContrast ? sliceWindow(image.data, options.window) : options.window;
+	paint(canvas, image, window, null, null, 0);
 }
 
 /** Put a windowed grayscale slice, with labels blended in when given, into `canvas`. */
