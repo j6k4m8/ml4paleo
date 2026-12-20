@@ -139,6 +139,7 @@
 			levels,
 			plane,
 			window: image.manifest.window,
+			autoContrast: true,
 			target: 256,
 			signal: controller.signal,
 		}).catch(() => {
