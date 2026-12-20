@@ -6,6 +6,7 @@
 	import type { Pipeline, Project, ProjectImage, Upload as UploadInfo } from "#lib/types.ts";
 	import { drawImageSlice } from "#lib/thumbnail.ts";
 	import { crumbs } from "#lib/ui/crumbs.svelte.ts";
+	import IngestLog from "#lib/ui/IngestLog.svelte";
 	import Loop from "#lib/ui/Loop.svelte";
 	import ProjectTabs from "#lib/ui/ProjectTabs.svelte";
 	import { uploadFile } from "#lib/upload.ts";
@@ -382,22 +383,11 @@
 								</dd>
 							{/if}
 						</dl>
-						{#if image.manifest.skipped_count}
-							<p class="text-2xs text-ink-dim [overflow-wrap:anywhere]">
-								Left out {image.manifest.skipped_count === 1 ? "a file" : `${image.manifest.skipped_count} files`} that
-								{image.manifest.skipped_count === 1 ? "isn't a slice" : "aren't slices"}: {image.manifest.skipped?.join(", ")}{(image.manifest
-									.skipped?.length ?? 0) < image.manifest.skipped_count
-									? ", …"
-									: ""}
-							</p>
-						{/if}
-						{#each image.manifest.notes ?? [] as note, index (index)}
-							<p class="text-2xs text-ink-dim [overflow-wrap:anywhere]">{note}</p>
-						{/each}
-						<div class="flex items-center gap-3">
+						<div class="flex flex-wrap items-center gap-3">
 							<a class="flex items-center gap-1" href={image.neuroglancer_url} target="_blank" rel="noopener">
 								Open in Visualization <ExternalLink size={12} />
 							</a>
+							<IngestLog manifest={image.manifest} />
 							{#if !replacing && !ingesting && !uploading}
 								<button class="btn btn-ghost ml-auto" onclick={() => (replacing = true)}>Replace the scan…</button>
 							{/if}
